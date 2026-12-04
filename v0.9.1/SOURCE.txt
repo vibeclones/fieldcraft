@@ -1,0 +1,3 @@
+Built from tangency-labs/fieldcraft at tag v0.9.1
+https://github.com/tangency-labs/fieldcraft/tree/v0.9.1
+Changed for hosting: GitHub refuses files over 100 MB, so the program file is stored compressed (.wasm.gz) and a script added to index.html unpacks it.
