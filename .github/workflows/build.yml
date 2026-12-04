@@ -78,6 +78,8 @@ jobs:
               cp -a out/. "v$ver/"
               cp up/LICENSE* "v$ver/" 2>/dev/null || true
               printf 'Built from %s at tag %s\nhttps://github.com/%s/tree/%s\n' "$UP" "$tag" "$UP" "$tag" > "v$ver/SOURCE.txt"
+              # GitHub refuses files over 100 MB: keep an oversized program file compressed and have the page unpack it.
+              if ! python3 scripts/shrink.py "v$ver"; then echo "::warning::$tag has a file too large to host"; rm -rf "v$ver"; fi
             else
               echo "::warning::build failed for $tag"
             fi
