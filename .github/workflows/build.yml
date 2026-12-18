@@ -45,7 +45,14 @@ jobs:
             tags=$(gh release list -R "$UP" --limit "${{ inputs.limit || '6' }}" --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName')
           fi
           for tag in $tags; do
-            [ -d "v${tag#v}" ] || echo "$tag" >> todo.txt
+            [ -d "v${tag#v}" ] && continue
+            # A release we gave up on (see skipped.json: a reason written by hand, or left by a build that never
+            # finished) is not tried again. Delete its line there to try it once more.
+            if [ "${{ inputs.limit || '6' }}" != taste ] && bash scripts/skip.sh held "${tag#v}"; then
+              echo "Not trying $tag again: skipped.json says why it is not hosted"
+              continue
+            fi
+            echo "$tag" >> todo.txt
           done
           cat todo.txt
           if [ -s todo.txt ]; then echo "NEED=true" >> "$GITHUB_ENV"; fi
@@ -65,37 +72,28 @@ jobs:
           rm trunk.tar.gz
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Make room and add swap
-        if: env.NEED == 'true'
-        run: |
-          # The release web build (wasm-bindgen, then wasm-opt over the whole module) is heavy on memory;
-          # builds on the plain runner were being lost partway ("The runner has received a shutdown signal").
-          df -h / /mnt
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo swapoff -a || true
-          sudo rm -f /mnt/swapfile
-          if sudo fallocate -l 16G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile > /dev/null && sudo swapon /mnt/swapfile; then
-            echo "Swap on: $(swapon --show --noheadings | tr -s ' ')"
-          else
-            echo "::warning::could not add swap"
-          fi
-          free -m
-          df -h / /mnt
-
       - name: Build each new release
         if: env.NEED == 'true'
         env:
-          # Upstream's own web build sets this (its pages.yml): the line tables are never used in the browser,
-          # and carrying them through wasm-bindgen and wasm-opt ran its runner out of memory.
+          # Upstream's own web build sets this (its pages.yml): the line tables are never used in the browser.
           CARGO_PROFILE_RELEASE_DEBUG: "false"
+          # The newest releases are too big for this runner: it is lost partway through the wasm-bindgen and wasm-opt
+          # pass (upstream's own web build lost it the same way, and moved to a larger machine). A lost runner runs
+          # nothing after it, so each release gets this reason on record before its build starts, and a build that
+          # finishes removes it again (skip.sh sync below). Left in place, it also keeps the next run from trying again.
+          NOT_FINISHED: "Building this release's browser version did not finish on GitHub's free build machines. Most likely it takes more memory than they have (the author builds it on a larger machine), so there is no copy here."
         run: |
-          # Print memory and disk use once a minute, so a lost runner leaves a trail in the log.
-          ( while sleep 60; do echo "[resources] $(date -u +%H:%M) $(free -m | awk '/Mem:/{printf "mem %d of %d MB used, ", $3, $2} /Swap:/{printf "swap %d MB used", $3}'); disk free $(df -h --output=avail / | tail -n1 | tr -d ' ') on /, $(df -h --output=avail /mnt | tail -n1 | tr -d ' ') on /mnt; top: $(ps -eo rss,comm --sort=-rss | sed -n 2,3p | awk '{printf "%s %d MB; ", $2, $1/1024}')"; done ) &
-          watcher=$!
-          trap 'kill $watcher 2>/dev/null || true' EXIT
           while read -r tag; do
             ver="${tag#v}"
             echo "::group::Build $tag"
+            bash scripts/skip.sh add "$ver" "$NOT_FINISHED"
+            git add skipped.json
+            if git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Note that the build of $tag started" \
+              && git push -q && gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" > /dev/null; then
+              echo "The note for $tag is on record"
+            else
+              echo "::warning::could not put a note on record ahead of the build of $tag"
+            fi
             rm -rf up out
             git clone --quiet --depth 1 --branch "$tag" "https://github.com/$UP.git" up
             if (cd "up/$WEBDIR" && trunk build --release --public-url ./ --dist "$GITHUB_WORKSPACE/out"); then
@@ -104,7 +102,13 @@ jobs:
               cp up/LICENSE* "v$ver/" 2>/dev/null || true
               printf 'Built from %s at tag %s\nhttps://github.com/%s/tree/%s\n' "$UP" "$tag" "$UP" "$tag" > "v$ver/SOURCE.txt"
               # GitHub refuses files over 100 MB: keep an oversized program file compressed and have the page unpack it.
-              if ! python3 scripts/shrink.py "v$ver"; then echo "::warning::$tag has a file too large to host"; rm -rf "v$ver"; fi
+              if ! python3 scripts/shrink.py "v$ver"; then
+                echo "::warning::$tag has a file too large to host"
+                rm -rf "v$ver"
+                # Our own reason, kept: take the release out of the list that skip.sh sync below would overwrite.
+                bash scripts/skip.sh add "$ver" "Its browser version is too big for GitHub to host, even compressed, so there is no copy here."
+                sed -i "\|^${tag}\$|d" todo.txt
+              fi
             else
               echo "::warning::build failed for $tag"
             fi

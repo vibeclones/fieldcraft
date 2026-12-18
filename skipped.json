@@ -7,5 +7,6 @@
   "0.4.0": "It could not be built, or the release has no browser version.",
   "0.3.0": "It could not be built, or the release has no browser version.",
   "0.2.0": "It could not be built, or the release has no browser version.",
-  "0.1.0": "It could not be built, or the release has no browser version."
+  "0.1.0": "It could not be built, or the release has no browser version.",
+  "0.11.0": "Building this release's browser version takes more memory than GitHub's free build machines have, so there is no copy here. The author builds it on a larger machine for the same reason."
 }
