@@ -65,9 +65,34 @@ jobs:
           rm trunk.tar.gz
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Build each new release
+      - name: Make room and add swap
         if: env.NEED == 'true'
         run: |
+          # The release web build (wasm-bindgen, then wasm-opt over the whole module) is heavy on memory;
+          # builds on the plain runner were being lost partway ("The runner has received a shutdown signal").
+          df -h / /mnt
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile
+          if sudo fallocate -l 16G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile > /dev/null && sudo swapon /mnt/swapfile; then
+            echo "Swap on: $(swapon --show --noheadings | tr -s ' ')"
+          else
+            echo "::warning::could not add swap"
+          fi
+          free -m
+          df -h / /mnt
+
+      - name: Build each new release
+        if: env.NEED == 'true'
+        env:
+          # Upstream's own web build sets this (its pages.yml): the line tables are never used in the browser,
+          # and carrying them through wasm-bindgen and wasm-opt ran its runner out of memory.
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
+        run: |
+          # Print memory and disk use once a minute, so a lost runner leaves a trail in the log.
+          ( while sleep 60; do echo "[resources] $(date -u +%H:%M) $(free -m | awk '/Mem:/{printf "mem %d of %d MB used, ", $3, $2} /Swap:/{printf "swap %d MB used", $3}'); disk free $(df -h --output=avail / | tail -n1 | tr -d ' ') on /, $(df -h --output=avail /mnt | tail -n1 | tr -d ' ') on /mnt; top: $(ps -eo rss,comm --sort=-rss | sed -n 2,3p | awk '{printf "%s %d MB; ", $2, $1/1024}')"; done ) &
+          watcher=$!
+          trap 'kill $watcher 2>/dev/null || true' EXIT
           while read -r tag; do
             ver="${tag#v}"
             echo "::group::Build $tag"
